@@ -11,6 +11,14 @@ that uses eBPF and Python BCC to observe system activity.
 - Process ID (PID) and Thread ID (TID) capture
 - Executable filename logging
 - Real-time event reporting through BPF perf buffers
+- TCP connection state monitoring using inet_sock_set_state
+- Detection of established outgoing IPv4 TCP connections
+- Capture of TCP source port, destination IP, and destination port
+
+### TCP Monitoring Test
+- Successfully tested using a local TCP server and client
+- Verified process ID and source port capture
+- Verified destination IP and port reporting
 
 ### Technology Stack
 - Python
