@@ -7,6 +7,7 @@ from pathlib import Path
 class ExecEvent(Structure):
     _fields_ = [
         ("pid", c_uint32),
+        ("tid", c_uint32),
         ("filename", c_char * 256),
     ]
 
@@ -19,7 +20,7 @@ def handle_event(cpu, data, size):
     )
 
     print(
-        f"[EXEC] PID={event.pid} FILE={filename}",
+        f"[EXEC] PID={event.pid} TID={event.tid} FILE={filename}",
         flush=True
     )
 

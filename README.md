@@ -8,7 +8,9 @@ that uses eBPF and Python BCC to observe system activity.
 - eBPF-based process execution monitoring
 - Kernel tracepoint interception for execve
 - Python BCC controller for event collection
-- Process ID and executable path logging
+- Process ID (PID) and Thread ID (TID) capture
+- Executable filename logging
+- Real-time event reporting through BPF perf buffers
 
 ### Technology Stack
 - Python
@@ -18,7 +20,7 @@ that uses eBPF and Python BCC to observe system activity.
 - Ubuntu on WSL2
 
 ### Project Status
-Week 1 - Basic eBPF process execution monitoring implemented.
+Week 1 - eBPF process execution monitoring implemented and tested on WSL2 Ubuntu.
 
 ### Planned Features
 - TCP connection monitoring
