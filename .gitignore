@@ -15,3 +15,10 @@ venv/
 # Generated files
 *.o
 *.so
+
+# Backup files
+*.bak
+*~
+
+# Test cache
+.pytest_cache/

@@ -95,5 +95,91 @@ class FileActivityControllerTest(unittest.TestCase):
                 process.stdout.close()
 
 
+    def test_handles_inotifywait_failure(self):
+        project_dir = Path(__file__).resolve().parents[1]
+        controller = project_dir / "kernelguard" / "file_activity_controller.py"
+
+        with tempfile.TemporaryDirectory() as directory:
+            fake_bin = Path(directory) / "bin"
+            fake_bin.mkdir()
+
+            fake_inotifywait = fake_bin / "inotifywait"
+            fake_inotifywait.write_text("#!/bin/sh\nexit 7\n")
+            fake_inotifywait.chmod(0o755)
+
+            target_directory = Path(directory) / "target"
+            target_directory.mkdir()
+
+            result = subprocess.run(
+                [sys.executable, str(controller), str(target_directory)],
+                capture_output=True,
+                text=True,
+                env={"PATH": str(fake_bin)}
+            )
+
+        self.assertEqual(result.returncode, 7)
+        self.assertIn("Monitor failed:", result.stderr)
+
+
+    def test_handles_missing_inotifywait(self):
+        project_dir = Path(__file__).resolve().parents[1]
+        controller = project_dir / "kernelguard" / "file_activity_controller.py"
+
+        with tempfile.TemporaryDirectory() as directory:
+            result = subprocess.run(
+                [sys.executable, str(controller), directory],
+                capture_output=True,
+                text=True,
+                env={"PATH": directory}
+            )
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(
+            "inotifywait is not installed",
+            result.stderr
+        )
+
+
+    def test_rejects_file_instead_of_directory(self):
+        project_dir = Path(__file__).resolve().parents[1]
+        controller = project_dir / "kernelguard" / "file_activity_controller.py"
+
+        with tempfile.TemporaryDirectory() as directory:
+            file_path = Path(directory) / "test.txt"
+            file_path.write_text("not a directory")
+
+            result = subprocess.run(
+                [sys.executable, str(controller), str(file_path)],
+                capture_output=True,
+                text=True
+            )
+
+        self.assertEqual(result.returncode, 2)
+        self.assertIn(
+            "Please provide an existing directory",
+            result.stderr
+        )
+
+
+    def test_rejects_nonexistent_directory(self):
+        project_dir = Path(__file__).resolve().parents[1]
+        controller = project_dir / "kernelguard" / "file_activity_controller.py"
+
+        with tempfile.TemporaryDirectory() as directory:
+            missing_directory = Path(directory) / "missing"
+
+            result = subprocess.run(
+                [sys.executable, str(controller), str(missing_directory)],
+                capture_output=True,
+                text=True
+            )
+
+        self.assertEqual(result.returncode, 2)
+        self.assertIn(
+            "Please provide an existing directory",
+            result.stderr
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
