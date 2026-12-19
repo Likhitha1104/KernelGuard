@@ -22,7 +22,15 @@ KernelGuard is a Linux runtime security monitoring project that uses eBPF, Pytho
 - Recursive directory monitoring.
 - Python controller for real-time event reporting.
 
-**Note:** The inotify monitor reports filesystem events and paths. It does not capture the responsible process PID/TID, file descriptor, or exact bytes written. Process-specific file-write monitoring through eBPF remains under investigation.
+**Note:** The inotify monitor reports filesystem events and paths but does not identify the responsible process or exact write details. The separate eBPF file-write monitor provides process-specific write information.
+
+#### 4. Process-Specific File-Write Monitoring
+- eBPF monitoring of the `sys_enter_write` tracepoint.
+- Namespace-aware PID and TID identification.
+- Filtering write events for a selected process.
+- Capture of file descriptor and requested write size.
+- Resolution of file descriptors to filenames through `/proc`.
+- Real-time event reporting through BPF perf buffers.
 
 ### Technology Stack
 - Python
@@ -35,6 +43,7 @@ KernelGuard is a Linux runtime security monitoring project that uses eBPF, Pytho
 - Process execution monitoring tested on WSL2 Ubuntu.
 - TCP connection monitoring tested using a local TCP server and client.
 - Filesystem activity monitoring tested with file creation, modification, close-write, file moves, and deletion.
+- Process-specific eBPF file-write monitoring tested on WSL2 using a continuous writer process.
 
 ### Project Status
 
@@ -42,8 +51,6 @@ Implemented and tested:
 - Process execution monitoring.
 - TCP connection monitoring.
 - Filesystem activity monitoring using inotify.
-
-Under investigation:
 - Process-specific file-write monitoring using eBPF.
 
 ### Planned Features
