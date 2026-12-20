@@ -32,6 +32,14 @@ KernelGuard is a Linux runtime security monitoring project that uses eBPF, Pytho
 - Resolution of file descriptors to filenames through `/proc`.
 - Real-time event reporting through BPF perf buffers.
 
+#### 5. Security Policy Engine
+- Configurable maximum file-write size.
+- Detection of writes exceeding the configured byte limit.
+- Detection of writes inside restricted directories.
+- Multiple policy violations reported for a single event.
+- Real-time security alerts integrated with the eBPF file-write monitor.
+- Command-line options for configuring security policies.
+
 ### Technology Stack
 - Python
 - eBPF
@@ -44,6 +52,7 @@ KernelGuard is a Linux runtime security monitoring project that uses eBPF, Pytho
 - TCP connection monitoring tested using a local TCP server and client.
 - Filesystem activity monitoring tested with file creation, modification, close-write, file moves, and deletion.
 - Process-specific eBPF file-write monitoring tested on WSL2 using a continuous writer process.
+- Security policy engine tested with automated tests and live eBPF write events.
 
 ### Project Status
 
@@ -52,9 +61,9 @@ Implemented and tested:
 - TCP connection monitoring.
 - Filesystem activity monitoring using inotify.
 - Process-specific file-write monitoring using eBPF.
+- Security policy evaluation and real-time violation alerts.
 
 ### Planned Features
-- Security policy engine.
 - Active blocking.
 - Command-line interface.
 
@@ -72,3 +81,8 @@ Current automated coverage:
 - Verifies close-write events.
 - Verifies filesystem move events (`MOVED_FROM` and `MOVED_TO`).
 - Verifies filesystem deletion events.
+- Verifies normal file writes are allowed by the policy engine.
+- Verifies oversized writes trigger security alerts.
+- Verifies restricted-directory writes trigger security alerts.
+- Verifies multiple policy violations.
+- Verifies invalid policy configurations and write sizes.

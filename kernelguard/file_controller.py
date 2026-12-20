@@ -4,6 +4,11 @@ from bcc import BPF
 from ctypes import Structure, c_uint32, c_uint64, cast, POINTER
 from pathlib import Path
 
+try:
+    from .policy_engine import PolicyEngine
+except ImportError:
+    from policy_engine import PolicyEngine
+
 
 class FileEvent(Structure):
     _fields_ = [
@@ -19,15 +24,36 @@ def main():
         description="KernelGuard process-specific file-write monitor"
     )
     parser.add_argument("pid", type=int, help="PID of the process to monitor")
+    parser.add_argument(
+        "--max-write-bytes",
+        type=int,
+        default=1048576,
+        help="Maximum permitted write size (default: 1048576)"
+    )
+    parser.add_argument(
+        "--restricted-path",
+        action="append",
+        default=[],
+        help="Restricted directory; can be specified multiple times"
+    )
+
     args = parser.parse_args()
 
     if args.pid <= 0:
         parser.error("PID must be positive")
 
+    if args.max_write_bytes <= 0:
+        parser.error("Maximum write size must be positive")
+
     try:
         namespace = os.stat(f"/proc/{args.pid}/ns/pid")
     except (FileNotFoundError, PermissionError, ProcessLookupError):
         parser.error(f"Cannot access PID namespace for process {args.pid}")
+
+    policy_engine = PolicyEngine(
+        max_write_bytes=args.max_write_bytes,
+        restricted_paths=args.restricted_path
+    )
 
     project_dir = Path(__file__).resolve().parents[1]
     ebpf_file = project_dir / "ebpf" / "file_monitor.c"
@@ -45,6 +71,7 @@ def main():
 
     def handle_event(cpu, data, size):
         event = cast(data, POINTER(FileEvent)).contents
+
         if event.pid != args.pid:
             return
 
@@ -55,6 +82,12 @@ def main():
         except (FileNotFoundError, PermissionError, OSError):
             filename = "Unavailable"
 
+        event_data = {
+            "pid": event.pid,
+            "filename": filename,
+            "bytes_requested": event.bytes_requested
+        }
+
         print(
             f"[FILE WRITE] PID={event.pid} "
             f"TID={event.tid} "
@@ -64,9 +97,23 @@ def main():
             flush=True
         )
 
+        alerts = policy_engine.evaluate(event_data)
+
+        for alert in alerts:
+            print(
+                f"[SECURITY ALERT] RULE={alert.rule} "
+                f"PID={alert.pid} "
+                f"FILE={alert.filename} "
+                f"BYTES_REQUESTED={alert.bytes_requested} "
+                f"MESSAGE={alert.message}",
+                flush=True
+            )
+
     bpf["file_events"].open_perf_buffer(handle_event)
 
     print(f"[KernelGuard] Monitoring write() calls for PID={args.pid}.")
+    print(f"[KernelGuard] Maximum write size: {args.max_write_bytes} bytes.")
+    print(f"[KernelGuard] Restricted paths: {args.restricted_path}")
     print("[KernelGuard] Press Ctrl+C to stop.")
 
     try:
