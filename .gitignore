@@ -22,3 +22,10 @@ venv/
 
 # Test cache
 .pytest_cache/
+
+# Compiled KernelGuard binaries
+/kernelguard/lsm_loader
+
+# Generated eBPF headers
+ebpf/vmlinux.h
+ebpf/lsm_block.skel.h

@@ -40,12 +40,39 @@ KernelGuard is a Linux runtime security monitoring project that uses eBPF, Pytho
 - Real-time security alerts integrated with the eBPF file-write monitor.
 - Command-line options for configuring security policies.
 
+#### 6. Active File Blocking Using eBPF LSM
+
+- Uses the Linux Security Module hook `lsm/file_permission`.
+- Enforces file-write restrictions directly in the kernel.
+- Identifies restricted files using device and inode numbers.
+- Supports up to 128 registered files.
+- Allows multiple restricted file paths through the userspace loader.
+- Blocks writes to registered files with `EACCES`.
+- Allows writes to unregistered files.
+- Removes restrictions when the LSM program is detached.
+
+### Active Blocking Verification
+
+- Successfully blocked writes to two registered files.
+- Successfully allowed writes to an unrestricted file.
+- Confirmed writes are allowed again after detaching the LSM program.
+
+### Active Blocking Limitations
+
+- Currently supports individual files, not recursive directory restrictions.
+- Supports a maximum of 128 registered files.
+- Device and inode identification needs additional hardening.
+- Automated LSM tests and policy-engine integration are future work.
+
 ### Technology Stack
 - Python
 - eBPF
 - BCC (BPF Compiler Collection)
 - Linux inotify / inotify-tools
 - Ubuntu on WSL2
+- libbpf
+- Clang / LLVM
+- BPF LSM
 
 ### Testing
 - Process execution monitoring tested on WSL2 Ubuntu.
@@ -62,9 +89,9 @@ Implemented and tested:
 - Filesystem activity monitoring using inotify.
 - Process-specific file-write monitoring using eBPF.
 - Security policy evaluation and real-time violation alerts.
+- Active file blocking using eBPF LSM (manually tested).
 
 ### Planned Features
-- Active blocking.
 - Command-line interface.
 
 ### Automated Tests
