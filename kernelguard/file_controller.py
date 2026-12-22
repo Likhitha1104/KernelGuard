@@ -1,5 +1,6 @@
 import argparse
 import os
+import socket
 from bcc import BPF
 from ctypes import Structure, c_uint32, c_uint64, cast, POINTER
 from pathlib import Path
@@ -8,6 +9,31 @@ try:
     from .policy_engine import PolicyEngine
 except ImportError:
     from policy_engine import PolicyEngine
+
+
+LSM_SOCKET_PATH = "/tmp/kernelguard_lsm.sock"
+
+
+def register_with_lsm(filename):
+    """Request that the LSM loader block writes to a file."""
+    if "\n" in filename or "\r" in filename:
+        return False
+
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            client.settimeout(2)
+            client.connect(LSM_SOCKET_PATH)
+            client.sendall(filename.encode() + b"\n")
+            response = client.recv(16)
+
+        return response == b"OK\n"
+
+    except OSError as error:
+        print(
+            f"[KernelGuard] LSM registration failed for {filename}: {error}",
+            flush=True
+        )
+        return False
 
 
 class FileEvent(Structure):
@@ -69,6 +95,8 @@ def main():
         ]
     )
 
+    registered_files = set()
+
     def handle_event(cpu, data, size):
         event = cast(data, POINTER(FileEvent)).contents
 
@@ -108,6 +136,23 @@ def main():
                 f"MESSAGE={alert.message}",
                 flush=True
             )
+
+            if alert.rule == "RESTRICTED_DIRECTORY":
+                if filename == "Unavailable":
+                    continue
+
+                if filename not in registered_files:
+                    if register_with_lsm(filename):
+                        registered_files.add(filename)
+                        print(
+                            f"[KernelGuard] LSM blocking enabled for: {filename}",
+                            flush=True
+                        )
+                    else:
+                        print(
+                            f"[KernelGuard] Could not enable LSM blocking for: {filename}",
+                            flush=True
+                        )
 
     bpf["file_events"].open_perf_buffer(handle_event)
 
