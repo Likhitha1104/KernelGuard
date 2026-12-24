@@ -36,6 +36,30 @@ def register_with_lsm(filename):
         return False
 
 
+def register_directory_with_lsm(directory):
+    """Register a directory so the LSM blocks writes beneath it."""
+    directory = os.fspath(directory)
+
+    if "\n" in directory or "\r" in directory:
+        return False
+
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            client.settimeout(2)
+            client.connect(LSM_SOCKET_PATH)
+            client.sendall(b"D:" + os.fsencode(directory) + b"\n")
+            response = client.recv(16)
+
+        return response == b"OK\n"
+
+    except OSError as error:
+        print(
+            f"[KernelGuard] LSM directory registration failed for {directory}: {error}",
+            flush=True
+        )
+        return False
+
+
 class FileEvent(Structure):
     _fields_ = [
         ("pid", c_uint32),
@@ -76,10 +100,35 @@ def main():
     except (FileNotFoundError, PermissionError, ProcessLookupError):
         parser.error(f"Cannot access PID namespace for process {args.pid}")
 
+    canonical_restricted_paths = []
+
+    for restricted_path in args.restricted_path:
+        try:
+            resolved_path = Path(restricted_path).resolve(strict=True)
+        except (FileNotFoundError, PermissionError, OSError) as error:
+            parser.error(f"Invalid restricted path {restricted_path}: {error}")
+
+        if not resolved_path.is_dir():
+            parser.error(f"Restricted path is not a directory: {resolved_path}")
+
+        canonical_restricted_paths.append(str(resolved_path))
+
     policy_engine = PolicyEngine(
         max_write_bytes=args.max_write_bytes,
-        restricted_paths=args.restricted_path
+        restricted_paths=canonical_restricted_paths
     )
+
+    for directory in canonical_restricted_paths:
+        if not register_directory_with_lsm(directory):
+            raise RuntimeError(
+                f"Could not register restricted directory with LSM: {directory}. "
+                "Ensure the LSM loader is running."
+            )
+
+        print(
+            f"[KernelGuard] LSM directory blocking enabled for: {directory}",
+            flush=True
+        )
 
     project_dir = Path(__file__).resolve().parents[1]
     ebpf_file = project_dir / "ebpf" / "file_monitor.c"

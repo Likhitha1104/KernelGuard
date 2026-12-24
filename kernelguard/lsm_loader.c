@@ -68,6 +68,45 @@ static int register_file(int map_fd, const char *path)
     return 0;
 }
 
+static int register_directory(int map_fd, const char *path)
+{
+    struct stat st;
+
+    if (stat(path, &st) != 0) {
+        fprintf(stderr, "[KernelGuard] Cannot access directory '%s': %s\n",
+                path, strerror(errno));
+        return -1;
+    }
+
+    if (!S_ISDIR(st.st_mode)) {
+        fprintf(stderr, "[KernelGuard] Not a directory: %s\n", path);
+        return -1;
+    }
+
+    if ((uint64_t)st.st_dev > UINT32_MAX) {
+        fprintf(stderr, "[KernelGuard] Unsupported device identifier: %s\n",
+                path);
+        return -1;
+    }
+
+    struct file_key key = {0};
+    key.device = (__u32)st.st_dev;
+    key.inode = (__u64)st.st_ino;
+
+    __u8 blocked = 1;
+
+    if (bpf_map_update_elem(map_fd, &key, &blocked, BPF_ANY) != 0) {
+        fprintf(stderr, "[KernelGuard] Directory registration failed for '%s': %s\n",
+                path, strerror(errno));
+        return -1;
+    }
+
+    printf("[KernelGuard] Registered restricted directory: %s\n", path);
+    fflush(stdout);
+
+    return 0;
+}
+
 static int create_socket(void)
 {
     int server_fd = socket(AF_UNIX, SOCK_STREAM, 0);
@@ -118,7 +157,7 @@ static int create_socket(void)
     return server_fd;
 }
 
-static void handle_client(int client_fd, int map_fd)
+static void handle_client(int client_fd, int file_map_fd, int dir_map_fd)
 {
     char request[REQUEST_SIZE];
     size_t used = 0;
@@ -165,9 +204,14 @@ static void handle_client(int client_fd, int map_fd)
     if (used > 0 && request[used - 1] == '\r')
         request[used - 1] = '\0';
 
-    int success = valid && complete && used > 0 &&
-                  request[0] != '\0' &&
-                  register_file(map_fd, request) == 0;
+    int success = 0;
+
+    if (valid && complete && used > 0 && request[0] != '\0') {
+        if (strncmp(request, "D:", 2) == 0 && request[2] != '\0')
+            success = register_directory(dir_map_fd, request + 2) == 0;
+        else
+            success = register_file(file_map_fd, request) == 0;
+    }
 
     const char *response = success ? "OK\n" : "ERROR\n";
     (void)send(client_fd, response, strlen(response), MSG_NOSIGNAL);
@@ -192,6 +236,13 @@ int main(int argc, char **argv)
     }
 
     int map_fd = bpf_map__fd(skel->maps.restricted_inodes);
+    int dir_map_fd = bpf_map__fd(skel->maps.restricted_dirs);
+
+    if (map_fd < 0 || dir_map_fd < 0) {
+        fprintf(stderr, "[KernelGuard] Failed to access BPF maps.\n");
+        lsm_block__destroy(skel);
+        return 1;
+    }
 
     for (int i = 1; i < argc; i++) {
         if (register_file(map_fd, argv[i]) != 0) {
@@ -248,7 +299,7 @@ int main(int argc, char **argv)
             break;
         }
 
-        handle_client(client_fd, map_fd);
+        handle_client(client_fd, map_fd, dir_map_fd);
         close(client_fd);
     }
 
