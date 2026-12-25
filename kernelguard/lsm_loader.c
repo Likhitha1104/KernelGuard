@@ -6,6 +6,8 @@
 #include <signal.h>
 #include <unistd.h>
 #include <limits.h>
+#include <ctype.h>
+#include <inttypes.h>
 #include <sys/stat.h>
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -21,12 +23,74 @@ struct file_key {
     __u64 inode;
 };
 
+struct process_key {
+    __u32 tgid;
+    __u64 start_time_ticks;
+};
+
+struct authorization_key {
+    struct process_key target;
+    struct process_key sender;
+};
+
 static volatile sig_atomic_t stop = 0;
 
 static void handle_signal(int sig)
 {
     (void)sig;
     stop = 1;
+}
+
+
+static int get_process_key(pid_t pid, struct process_key *key)
+{
+    char stat_path[64];
+    char buffer[4096];
+
+    if (pid <= 0 || !key)
+        return -1;
+
+    snprintf(stat_path, sizeof(stat_path), "/proc/%d/stat", pid);
+
+    FILE *file = fopen(stat_path, "r");
+    if (!file)
+        return -1;
+
+    if (!fgets(buffer, sizeof(buffer), file)) {
+        fclose(file);
+        return -1;
+    }
+    fclose(file);
+
+    char *comm_end = strrchr(buffer, ')');
+    if (!comm_end || comm_end[1] != ' ')
+        return -1;
+
+    char *saveptr = NULL;
+    char *token = strtok_r(comm_end + 2, " ", &saveptr);
+
+    /* The first token after comm is field 3; starttime is field 22. */
+    for (int field = 3; field <= 22; field++) {
+        if (!token)
+            return -1;
+
+        if (field == 22) {
+            errno = 0;
+            char *end = NULL;
+            unsigned long long ticks = strtoull(token, &end, 10);
+
+            if (errno || end == token || (*end != '\n' && *end != '\0'))
+                return -1;
+
+            key->tgid = (__u32)pid;
+            key->start_time_ticks = (__u64)ticks;
+            return 0;
+        }
+
+        token = strtok_r(NULL, " ", &saveptr);
+    }
+
+    return -1;
 }
 
 static int register_file(int map_fd, const char *path)
@@ -107,6 +171,80 @@ static int register_directory(int map_fd, const char *path)
     return 0;
 }
 
+
+static int parse_pid(const char *text, pid_t *pid)
+{
+    char *end = NULL;
+    long value;
+
+    if (!text || !*text || !pid)
+        return -1;
+
+    errno = 0;
+    value = strtol(text, &end, 10);
+
+    if (errno || end == text || *end != '\0' ||
+        value <= 0 || value > INT_MAX)
+        return -1;
+
+    *pid = (pid_t)value;
+    return 0;
+}
+
+static int register_protected_process(int map_fd, pid_t pid)
+{
+    struct process_key key = {0};
+
+    if (get_process_key(pid, &key) != 0) {
+        fprintf(stderr, "[KernelGuard] Cannot identify process PID=%d\n", pid);
+        return -1;
+    }
+
+    __u8 enabled = 1;
+
+    if (bpf_map_update_elem(map_fd, &key, &enabled, BPF_ANY) != 0) {
+        fprintf(stderr, "[KernelGuard] Protection registration failed for PID=%d: %s\n",
+                pid, strerror(errno));
+        return -1;
+    }
+
+    printf("[KernelGuard] Protected process PID=%d\n", pid);
+    fflush(stdout);
+    return 0;
+}
+
+static int register_authorized_sender(int map_fd, pid_t target_pid,
+                                      pid_t sender_pid)
+{
+    struct authorization_key key = {0};
+
+    if (get_process_key(target_pid, &key.target) != 0) {
+        fprintf(stderr, "[KernelGuard] Cannot identify target PID=%d\n",
+                target_pid);
+        return -1;
+    }
+
+    if (get_process_key(sender_pid, &key.sender) != 0) {
+        fprintf(stderr, "[KernelGuard] Cannot identify sender PID=%d\n",
+                sender_pid);
+        return -1;
+    }
+
+    __u8 enabled = 1;
+
+    if (bpf_map_update_elem(map_fd, &key, &enabled, BPF_ANY) != 0) {
+        fprintf(stderr,
+                "[KernelGuard] Sender authorization failed (target=%d, sender=%d): %s\n",
+                target_pid, sender_pid, strerror(errno));
+        return -1;
+    }
+
+    printf("[KernelGuard] Authorized sender PID=%d for protected PID=%d\n",
+           sender_pid, target_pid);
+    fflush(stdout);
+    return 0;
+}
+
 static int create_socket(void)
 {
     int server_fd = socket(AF_UNIX, SOCK_STREAM, 0);
@@ -157,7 +295,8 @@ static int create_socket(void)
     return server_fd;
 }
 
-static void handle_client(int client_fd, int file_map_fd, int dir_map_fd)
+static void handle_client(int client_fd, int file_map_fd, int dir_map_fd,
+                          int protected_map_fd, int authorized_map_fd)
 {
     char request[REQUEST_SIZE];
     size_t used = 0;
@@ -207,10 +346,26 @@ static void handle_client(int client_fd, int file_map_fd, int dir_map_fd)
     int success = 0;
 
     if (valid && complete && used > 0 && request[0] != '\0') {
-        if (strncmp(request, "D:", 2) == 0 && request[2] != '\0')
+        if (strncmp(request, "D:", 2) == 0 && request[2] != '\0') {
             success = register_directory(dir_map_fd, request + 2) == 0;
-        else
+        } else if (strncmp(request, "P:", 2) == 0) {
+            pid_t pid;
+            if (parse_pid(request + 2, &pid) == 0)
+                success = register_protected_process(protected_map_fd, pid) == 0;
+        } else if (strncmp(request, "A:", 2) == 0) {
+            char *separator = strchr(request + 2, ':');
+            pid_t target_pid, sender_pid;
+
+            if (separator) {
+                *separator = '\0';
+                if (parse_pid(request + 2, &target_pid) == 0 &&
+                    parse_pid(separator + 1, &sender_pid) == 0)
+                    success = register_authorized_sender(
+                        authorized_map_fd, target_pid, sender_pid) == 0;
+            }
+        } else {
             success = register_file(file_map_fd, request) == 0;
+        }
     }
 
     const char *response = success ? "OK\n" : "ERROR\n";
@@ -237,8 +392,11 @@ int main(int argc, char **argv)
 
     int map_fd = bpf_map__fd(skel->maps.restricted_inodes);
     int dir_map_fd = bpf_map__fd(skel->maps.restricted_dirs);
+    int protected_map_fd = bpf_map__fd(skel->maps.protected_processes);
+    int authorized_map_fd = bpf_map__fd(skel->maps.authorized_senders);
 
-    if (map_fd < 0 || dir_map_fd < 0) {
+    if (map_fd < 0 || dir_map_fd < 0 ||
+        protected_map_fd < 0 || authorized_map_fd < 0) {
         fprintf(stderr, "[KernelGuard] Failed to access BPF maps.\n");
         lsm_block__destroy(skel);
         return 1;
@@ -299,7 +457,8 @@ int main(int argc, char **argv)
             break;
         }
 
-        handle_client(client_fd, map_fd, dir_map_fd);
+        handle_client(client_fd, map_fd, dir_map_fd,
+                      protected_map_fd, authorized_map_fd);
         close(client_fd);
     }
 

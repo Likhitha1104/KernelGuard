@@ -40,29 +40,46 @@ KernelGuard is a Linux runtime security monitoring project that uses eBPF, Pytho
 - Real-time security alerts integrated with the eBPF file-write monitor.
 - Command-line options for configuring security policies.
 
-#### 6. Active File Blocking Using eBPF LSM
+#### 6. Active File and Directory Blocking Using eBPF LSM
 
 - Uses the Linux Security Module hook `lsm/file_permission`.
 - Enforces file-write restrictions directly in the kernel.
-- Identifies restricted files using device and inode numbers.
-- Supports up to 128 registered files.
-- Allows multiple restricted file paths through the userspace loader.
-- Blocks writes to registered files with `EACCES`.
-- Allows writes to unregistered files.
+- Identifies restricted files and directories using device and inode numbers.
+- Supports up to 128 registered files and 128 registered directories.
+- Allows multiple file and directory paths through the userspace loader.
+- Blocks writes to registered files and files beneath registered directories with `EACCES`.
+- Allows writes outside registered restrictions.
 - Removes restrictions when the LSM program is detached.
 
-### Active Blocking Verification
+#### 7. Process Termination Protection Using eBPF LSM
 
-- Successfully blocked writes to two registered files.
-- Successfully allowed writes to an unrestricted file.
-- Confirmed writes are allowed again after detaching the LSM program.
+- Uses the Linux Security Module hook `lsm/task_kill`.
+- Protects selected processes from unauthorized `SIGTERM` and `SIGKILL` signals.
+- Identifies processes using PID and process start time to reduce PID-reuse errors.
+- Performs PID translation using the sender's PID namespace.
+- Supports process-specific sender authorization.
+- Allows explicitly authorized sender processes to terminate a protected process.
+- Preserves a root-user emergency override.
+- Registers protected processes and authorized senders through a Unix domain socket userspace loader.
+- Includes a Python command-line controller for process registration.
 
-### Active Blocking Limitations
+### LSM Verification
 
-- Currently supports individual files, not recursive directory restrictions.
-- Supports a maximum of 128 registered files.
-- Device and inode identification needs additional hardening.
-- Automated LSM tests and policy-engine integration are future work.
+- Successfully blocked writes to registered files.
+- Successfully blocked writes beneath a registered directory.
+- Successfully allowed writes to unrestricted locations.
+- Confirmed file and directory restrictions are removed after detaching the LSM program.
+- Successfully blocked unauthorized `SIGTERM` and `SIGKILL` signals.
+- Successfully allowed termination by an authorized sender.
+- Verified the root-user emergency override.
+
+### LSM Limitations
+
+- File and directory restrictions use device and inode identification.
+- Process protection currently targets `SIGTERM` and `SIGKILL`.
+- Process identity or PID namespace resolution failures use fail-open behavior, allowing the signal.
+- Root can bypass process termination protection as an emergency override.
+- Automated tests cover the Python controllers and policy engine; kernel-level LSM behavior is currently validated through manual runtime tests.
 
 ### Technology Stack
 - Python
@@ -89,7 +106,8 @@ Implemented and tested:
 - Filesystem activity monitoring using inotify.
 - Process-specific file-write monitoring using eBPF.
 - Security policy evaluation and real-time violation alerts.
-- Active file blocking using eBPF LSM (manually tested).
+- Active file and directory blocking using eBPF LSM (manually tested).
+- Process termination protection using eBPF LSM (manually tested).
 
 ### Planned Features
 - Command-line interface.
@@ -113,3 +131,6 @@ Current automated coverage:
 - Verifies restricted-directory writes trigger security alerts.
 - Verifies multiple policy violations.
 - Verifies invalid policy configurations and write sizes.
+- Verifies process protection registration and sender authorization.
+- Verifies invalid process and sender PIDs.
+- Verifies registration failures and Unix socket communication errors.

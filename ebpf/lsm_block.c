@@ -12,6 +12,34 @@ struct file_key {
     __u64 inode;
 };
 
+#define EPERM 1
+#define SIGKILL 9
+#define SIGTERM 15
+
+struct process_key {
+    __u32 tgid;
+    __u64 start_time_ticks;
+};
+
+struct authorization_key {
+    struct process_key target;
+    struct process_key sender;
+};
+
+struct {
+    __uint(type, BPF_MAP_TYPE_HASH);
+    __uint(max_entries, 128);
+    __type(key, struct process_key);
+    __type(value, __u8);
+} protected_processes SEC(".maps");
+
+struct {
+    __uint(type, BPF_MAP_TYPE_HASH);
+    __uint(max_entries, 256);
+    __type(key, struct authorization_key);
+    __type(value, __u8);
+} authorized_senders SEC(".maps");
+
 struct {
     __uint(type, BPF_MAP_TYPE_HASH);
     __uint(max_entries, 128);
@@ -91,6 +119,133 @@ int BPF_PROG(block_restricted_write,
     }
 
     return 0;
+}
+
+
+/*
+ * Find a process PID in a particular PID namespace.
+ * Linux limits PID namespace nesting to 32 levels.
+ */
+static __always_inline int get_pid_in_namespace(
+    struct pid *pid,
+    struct pid_namespace *ns,
+    __u32 *nr)
+{
+    if (!pid || !ns || !nr)
+        return 0;
+
+    __u32 level = BPF_CORE_READ(pid, level);
+
+#pragma unroll
+    for (int i = 0; i < 33; i++) {
+        if ((__u32)i > level)
+            break;
+
+        struct pid_namespace *entry_ns =
+            BPF_CORE_READ(pid, numbers[i].ns);
+
+        if (entry_ns == ns) {
+            int entry_nr = BPF_CORE_READ(pid, numbers[i].nr);
+
+            if (entry_nr <= 0)
+                return 0;
+
+            *nr = (__u32)entry_nr;
+            return 1;
+        }
+    }
+
+    return 0;
+}
+
+SEC("lsm/task_kill")
+int BPF_PROG(protect_process_termination,
+             struct task_struct *target,
+             struct kernel_siginfo *info,
+             int sig,
+             const struct cred *cred,
+             int ret)
+{
+    if (ret != 0)
+        return ret;
+
+    if (sig != SIGTERM && sig != SIGKILL)
+        return 0;
+
+    /* Root retains an emergency override. */
+    __u64 uid_gid = bpf_get_current_uid_gid();
+    if ((__u32)uid_gid == 0)
+        return 0;
+
+    struct task_struct *target_leader =
+        BPF_CORE_READ(target, group_leader);
+
+    struct task_struct *sender =
+        (struct task_struct *)bpf_get_current_task_btf();
+
+    if (!target_leader || !sender)
+        return 0;
+
+    struct task_struct *sender_leader =
+        BPF_CORE_READ(sender, group_leader);
+
+    if (!sender_leader)
+        return 0;
+
+    struct pid *target_pid =
+        BPF_CORE_READ(target_leader, thread_pid);
+
+    struct pid *sender_pid =
+        BPF_CORE_READ(sender_leader, thread_pid);
+
+    if (!target_pid || !sender_pid)
+        return 0;
+
+    __u32 sender_level = BPF_CORE_READ(sender_pid, level);
+
+    if (sender_level >= 33)
+        return 0;
+
+    struct pid_namespace *sender_ns =
+        BPF_CORE_READ(sender_pid, numbers[sender_level].ns);
+
+    if (!sender_ns)
+        return 0;
+
+    struct process_key target_key = {};
+    struct process_key sender_key = {};
+
+    if (!get_pid_in_namespace(target_pid, sender_ns,
+                              &target_key.tgid))
+        return 0;
+
+    if (!get_pid_in_namespace(sender_pid, sender_ns,
+                              &sender_key.tgid))
+        return 0;
+
+    target_key.start_time_ticks =
+        BPF_CORE_READ(target_leader, start_boottime) / 10000000ULL;
+
+    sender_key.start_time_ticks =
+        BPF_CORE_READ(sender_leader, start_boottime) / 10000000ULL;
+
+    __u8 *protected =
+        bpf_map_lookup_elem(&protected_processes, &target_key);
+
+    if (!protected)
+        return 0;
+
+    struct authorization_key auth_key = {};
+    auth_key.target = target_key;
+    auth_key.sender = sender_key;
+
+    __u8 *authorized =
+        bpf_map_lookup_elem(&authorized_senders, &auth_key);
+
+    if (authorized)
+        return 0;
+
+    return -EPERM;
 }
 
 char LICENSE[] SEC("license") = "GPL";
