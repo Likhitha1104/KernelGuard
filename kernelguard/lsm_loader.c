@@ -8,6 +8,7 @@
 #include <limits.h>
 #include <ctype.h>
 #include <inttypes.h>
+#include <arpa/inet.h>
 #include <sys/stat.h>
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -31,6 +32,11 @@ struct process_key {
 struct authorization_key {
     struct process_key target;
     struct process_key sender;
+};
+
+struct network_key {
+    __u32 destination_ip;
+    __u16 destination_port;
 };
 
 static volatile sig_atomic_t stop = 0;
@@ -245,6 +251,46 @@ static int register_authorized_sender(int map_fd, pid_t target_pid,
     return 0;
 }
 
+static int register_network_destination(int map_fd,
+                                        const char *ip_text,
+                                        const char *port_text)
+{
+    struct network_key key = {0};
+    char *end = NULL;
+
+    if (!ip_text || !port_text ||
+        inet_pton(AF_INET, ip_text, &key.destination_ip) != 1) {
+        fprintf(stderr, "[KernelGuard] Invalid IPv4 destination: %s\n",
+                ip_text ? ip_text : "(null)");
+        return -1;
+    }
+
+    errno = 0;
+    unsigned long port = strtoul(port_text, &end, 10);
+
+    if (errno || end == port_text || *end != '\0' || port > 65535) {
+        fprintf(stderr, "[KernelGuard] Invalid destination port: %s\n",
+                port_text);
+        return -1;
+    }
+
+    key.destination_port = htons((uint16_t)port);
+
+    __u8 enabled = 1;
+
+    if (bpf_map_update_elem(map_fd, &key, &enabled, BPF_ANY) != 0) {
+        fprintf(stderr,
+                "[KernelGuard] Network restriction registration failed: %s\n",
+                strerror(errno));
+        return -1;
+    }
+
+    printf("[KernelGuard] Blocked TCP destination %s:%lu%s\n",
+           ip_text, port, port == 0 ? " (all ports)" : "");
+    fflush(stdout);
+    return 0;
+}
+
 static int create_socket(void)
 {
     int server_fd = socket(AF_UNIX, SOCK_STREAM, 0);
@@ -296,7 +342,8 @@ static int create_socket(void)
 }
 
 static void handle_client(int client_fd, int file_map_fd, int dir_map_fd,
-                          int protected_map_fd, int authorized_map_fd)
+                          int protected_map_fd, int authorized_map_fd,
+                          int network_map_fd)
 {
     char request[REQUEST_SIZE];
     size_t used = 0;
@@ -352,6 +399,16 @@ static void handle_client(int client_fd, int file_map_fd, int dir_map_fd,
             pid_t pid;
             if (parse_pid(request + 2, &pid) == 0)
                 success = register_protected_process(protected_map_fd, pid) == 0;
+        } else if (strncmp(request, "N:", 2) == 0) {
+            char *separator = strchr(request + 2, ':');
+
+            if (separator) {
+                *separator = '\0';
+                if (separator[1] != '\0' &&
+                    strchr(separator + 1, ':') == NULL)
+                    success = register_network_destination(
+                        network_map_fd, request + 2, separator + 1) == 0;
+            }
         } else if (strncmp(request, "A:", 2) == 0) {
             char *separator = strchr(request + 2, ':');
             pid_t target_pid, sender_pid;
@@ -394,9 +451,11 @@ int main(int argc, char **argv)
     int dir_map_fd = bpf_map__fd(skel->maps.restricted_dirs);
     int protected_map_fd = bpf_map__fd(skel->maps.protected_processes);
     int authorized_map_fd = bpf_map__fd(skel->maps.authorized_senders);
+    int network_map_fd = bpf_map__fd(skel->maps.restricted_connections);
 
     if (map_fd < 0 || dir_map_fd < 0 ||
-        protected_map_fd < 0 || authorized_map_fd < 0) {
+        protected_map_fd < 0 || authorized_map_fd < 0 ||
+        network_map_fd < 0) {
         fprintf(stderr, "[KernelGuard] Failed to access BPF maps.\n");
         lsm_block__destroy(skel);
         return 1;
@@ -458,7 +517,8 @@ int main(int argc, char **argv)
         }
 
         handle_client(client_fd, map_fd, dir_map_fd,
-                      protected_map_fd, authorized_map_fd);
+                      protected_map_fd, authorized_map_fd,
+                      network_map_fd);
         close(client_fd);
     }
 

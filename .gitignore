@@ -29,3 +29,5 @@ venv/
 # Generated eBPF headers
 ebpf/vmlinux.h
 ebpf/lsm_block.skel.h
+
+/kernelguard/lsm_block.skel.h

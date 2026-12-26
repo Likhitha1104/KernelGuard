@@ -63,6 +63,25 @@ KernelGuard is a Linux runtime security monitoring project that uses eBPF, Pytho
 - Registers protected processes and authorized senders through a Unix domain socket userspace loader.
 - Includes a Python command-line controller for process registration.
 
+#### 8. Active Network Connection Blocking Using eBPF LSM
+
+- Uses the `lsm/socket_connect` Linux Security Module hook.
+- Blocks outgoing IPv4 TCP connections to registered destinations.
+- Supports exact IPv4 address and TCP port restrictions.
+- Supports port `0` as a wildcard to block all TCP ports on an IPv4 address.
+- Registers restrictions through the Unix domain socket loader.
+- Includes a Python command-line controller.
+- Returns `EPERM` for blocked connection attempts.
+- Allows unrestricted destinations.
+- IPv6 and UDP are not currently supported.
+
+Example:
+
+```bash
+sudo python3 kernelguard/network_protection_controller.py 192.168.1.10 443
+sudo python3 kernelguard/network_protection_controller.py 192.168.1.10 0
+```
+
 ### LSM Verification
 
 - Successfully blocked writes to registered files.
@@ -72,6 +91,9 @@ KernelGuard is a Linux runtime security monitoring project that uses eBPF, Pytho
 - Successfully blocked unauthorized `SIGTERM` and `SIGKILL` signals.
 - Successfully allowed termination by an authorized sender.
 - Verified the root-user emergency override.
+- Verified exact IPv4 TCP destination blocking with `EPERM`.
+- Verified unrestricted connection attempts remain allowed.
+- Verified wildcard blocking across multiple TCP ports.
 
 ### LSM Limitations
 
@@ -79,6 +101,7 @@ KernelGuard is a Linux runtime security monitoring project that uses eBPF, Pytho
 - Process protection currently targets `SIGTERM` and `SIGKILL`.
 - Process identity or PID namespace resolution failures use fail-open behavior, allowing the signal.
 - Root can bypass process termination protection as an emergency override.
+- Network blocking currently supports IPv4 TCP only; IPv6 and UDP are not supported.
 - Automated tests cover the Python controllers and policy engine; kernel-level LSM behavior is currently validated through manual runtime tests.
 
 ### Technology Stack
@@ -108,6 +131,7 @@ Implemented and tested:
 - Security policy evaluation and real-time violation alerts.
 - Active file and directory blocking using eBPF LSM (manually tested).
 - Process termination protection using eBPF LSM (manually tested).
+- Active IPv4 TCP connection blocking using eBPF LSM (manually tested).
 
 ### Planned Features
 - Command-line interface.
@@ -134,3 +158,5 @@ Current automated coverage:
 - Verifies process protection registration and sender authorization.
 - Verifies invalid process and sender PIDs.
 - Verifies registration failures and Unix socket communication errors.
+- Verifies IPv4 address and TCP port validation.
+- Verifies exact-port and wildcard network restriction registration.

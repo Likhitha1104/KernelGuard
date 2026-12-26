@@ -26,6 +26,19 @@ struct authorization_key {
     struct process_key sender;
 };
 
+/* IPv4 destination address and TCP port, stored in network byte order. */
+struct network_key {
+    __u32 destination_ip;
+    __u16 destination_port;
+};
+
+struct {
+    __uint(type, BPF_MAP_TYPE_HASH);
+    __uint(max_entries, 256);
+    __type(key, struct network_key);
+    __type(value, __u8);
+} restricted_connections SEC(".maps");
+
 struct {
     __uint(type, BPF_MAP_TYPE_HASH);
     __uint(max_entries, 128);
@@ -53,6 +66,59 @@ struct {
     __type(key, struct file_key);
     __type(value, __u8);
 } restricted_dirs SEC(".maps");
+
+SEC("lsm/socket_connect")
+int BPF_PROG(block_restricted_connection,
+             struct socket *socket,
+             struct sockaddr *address,
+             int addrlen,
+             int ret)
+{
+    if (ret != 0)
+        return ret;
+
+    if (!socket || !address ||
+        addrlen < sizeof(struct sockaddr_in))
+        return 0;
+
+    struct sock *sk = BPF_CORE_READ(socket, sk);
+    if (!sk)
+        return 0;
+
+    if (BPF_CORE_READ(sk, sk_protocol) != 6)
+        return 0;
+
+    struct sockaddr_in destination = {};
+
+    /* socket_connect receives a kernel-space sockaddr. */
+    if (bpf_probe_read_kernel(
+            &destination, sizeof(destination), address) != 0)
+        return 0;
+
+    if (destination.sin_family != 2)
+        return 0;
+
+    struct network_key key = {
+        .destination_ip = destination.sin_addr.s_addr,
+        .destination_port = destination.sin_port,
+    };
+
+    __u8 *blocked =
+        bpf_map_lookup_elem(&restricted_connections, &key);
+
+    if (blocked)
+        return -EPERM;
+
+    /* Port zero is the wildcard entry for this IPv4 address. */
+    key.destination_port = 0;
+
+    blocked = bpf_map_lookup_elem(&restricted_connections, &key);
+
+    if (blocked)
+        return -EPERM;
+
+    return 0;
+}
 
 SEC("lsm/file_permission")
 int BPF_PROG(block_restricted_write,
