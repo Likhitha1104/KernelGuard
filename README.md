@@ -133,8 +133,6 @@ Implemented and tested:
 - Process termination protection using eBPF LSM (manually tested).
 - Active IPv4 TCP connection blocking using eBPF LSM (manually tested).
 
-### Planned Features
-- Command-line interface.
 
 ### Automated Tests
 
@@ -160,3 +158,37 @@ Current automated coverage:
 - Verifies registration failures and Unix socket communication errors.
 - Verifies IPv4 address and TCP port validation.
 - Verifies exact-port and wildcard network restriction registration.
+
+### Unified Command-Line Interface
+
+Run KernelGuard commands from the project root:
+
+```bash
+python3 -m kernelguard.cli --help
+```
+
+Available commands:
+
+| Command | Purpose |
+|---|---|
+| `exec` | Process execution monitoring |
+| `tcp` | TCP connection monitoring |
+| `file-activity PATH` | Filesystem activity monitoring |
+| `file-write PID` | Process-specific file-write monitoring |
+| `protect-process PID` | Process termination protection |
+| `block-network IP PORT` | IPv4 TCP connection blocking |
+
+Examples:
+
+```bash
+python3 -m kernelguard.cli exec
+python3 -m kernelguard.cli tcp
+python3 -m kernelguard.cli file-activity /tmp
+sudo python3 -m kernelguard.cli file-write 1234 --max-write-bytes 4096
+sudo python3 -m kernelguard.cli protect-process 1234
+sudo python3 -m kernelguard.cli block-network 192.168.1.10 443
+```
+
+Use `--help` after a command to view its arguments. The LSM-based protection commands require the KernelGuard LSM loader to be running separately.
+
+The automated CLI tests verify command registration, argument forwarding, controller-specific help, exit-status handling, and launch failures.
